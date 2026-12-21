@@ -59,7 +59,7 @@ jobs:
           echo "ecr_uri=$ECR_URI" >> $GITHUB_OUTPUT
 
       - name: Run Trivy Container Vulnerability Scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@master
         with:
           image-ref: ${{ steps.build-image.outputs.ecr_uri }}:${{ env.IMAGE_TAG }}
           format: table
