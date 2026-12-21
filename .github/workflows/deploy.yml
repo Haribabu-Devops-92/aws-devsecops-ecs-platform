@@ -1,0 +1,76 @@
+name: AWS DevSecOps Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  security-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init & Validate
+        working-directory: ./terraform
+        run: |
+          terraform init
+          terraform fmt -check || true
+          terraform validate
+
+      - name: Run tfsec IaC Security Scan
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: ./terraform
+          soft_fail: true
+
+      - name: Provision ECR First
+        working-directory: ./terraform
+        run: terraform apply -target=aws_ecr_repository.app -auto-approve
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build Docker Image
+        id: build-image
+        working-directory: ./app
+        run: |
+          ECR_URI="${{ steps.login-ecr.outputs.registry }}/devsecops-demo-app"
+          docker build -t $ECR_URI:$IMAGE_TAG -t $ECR_URI:latest .
+          echo "ecr_uri=$ECR_URI" >> $GITHUB_OUTPUT
+
+      - name: Run Trivy Container Vulnerability Scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.build-image.outputs.ecr_uri }}:${{ env.IMAGE_TAG }}
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Push Image to ECR
+        run: |
+          docker push ${{ steps.build-image.outputs.ecr_uri }}:${{ env.IMAGE_TAG }}
+          docker push ${{ steps.build-image.outputs.ecr_uri }}:latest
+
+      - name: Terraform Apply Full Infrastructure
+        working-directory: ./terraform
+        run: terraform apply -var="image_tag=${{ env.IMAGE_TAG }}" -auto-approve
